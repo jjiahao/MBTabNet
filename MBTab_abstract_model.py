@@ -38,10 +38,12 @@ import warnings
 import copy
 import scipy
 from torch.utils.data import DataLoader, TensorDataset, Subset
-
+from sklearn.model_selection import StratifiedKFold
 
 @dataclass
 class TabModel(BaseEstimator):
+    """ Class for TabNet model."""
+    
     n_d: int = 8
     n_a: int = 8
     n_branches: int = 10
@@ -91,6 +93,11 @@ class TabModel(BaseEstimator):
         self.cat_dims, self.cat_idxs, self.cat_emb_dim = updated_params
 
     def __update__(self, **kwargs):
+        """
+        Updates parameters.
+        If does not already exists, creates it.
+        Otherwise overwrite with warnings.
+        """
         update_list = [
             "cat_dims",
             "cat_emb_dim",
@@ -162,7 +169,7 @@ class TabModel(BaseEstimator):
             self.loss_fn = self._default_loss
         else:
             self.loss_fn = loss_fn
-
+        
         check_input(X_train)
         check_warm_start(warm_start, from_unsupervised)
 
@@ -198,35 +205,61 @@ class TabModel(BaseEstimator):
         # Call method on_train_begin for all callbacks
         self._callback_container.on_train_begin()
         
-        subset_list = self.create_subsets(X_train, y_train, n_subsets = self.n_branches, minority_class = 1)
-        # print(len(subset_list[0]), len(subset_list[0][0]), len(subset_list[0][1]))
+        if self.n_branches == 1:
+             # Training loop over epochs
+            for epoch_idx in range(self.max_epochs):
     
-        # Training loop over epochs
-        for epoch_idx in range(self.max_epochs):
-            # Call method on_epoch_begin for all callbacks
-            self.train_loss=0.0
-            self._callback_container.on_epoch_begin(epoch_idx)
-            for i in range(self.n_branches):
-                # inputs, labels = subset_list[i]
-                inputs_tensor = torch.tensor(subset_list[i][0], dtype=torch.float)
-                labels_tensor = torch.tensor(subset_list[i][1], dtype=torch.long)
-                # inputs, labels = inputs.to(self.device), labels.to(self.device)
-                train_set = TensorDataset(inputs_tensor, labels_tensor)
-                train_dataloader = DataLoader(train_set, batch_size=self.batch_size, shuffle=True)
-                                
-                self._train_epoch(train_dataloader, i)
-
-            # Apply predict epoch to all eval sets
-            for eval_name, valid_dataloader in zip(eval_names, valid_dataloaders):
-                self._predict_epoch(eval_name, valid_dataloader)
-
-            # Call method on_epoch_end for all callbacks
-            self._callback_container.on_epoch_end(
-                epoch_idx, logs=self.history.epoch_metrics
+                # Call method on_epoch_begin for all callbacks
+                self._callback_container.on_epoch_begin(epoch_idx)
+    
+                self._train_epoch(train_dataloader, self.n_branches-1)
+    
+                # Apply predict epoch to all eval sets
+                for eval_name, valid_dataloader in zip(eval_names, valid_dataloaders):
+                    self._predict_epoch(eval_name, valid_dataloader)
+    
+                # Call method on_epoch_end for all callbacks
+                self._callback_container.on_epoch_end(
+                    epoch_idx, logs=self.history.epoch_metrics
+                )
+    
+                if self._stop_training:
+                    break
+        else:
+            train_dataloaders, valid_dataloaders = self._construct_loaders_MB(
+                X_train, y_train, eval_set, n_splits=self.n_branches
             )
+            # Training loop over epochs
+            for epoch_idx in range(self.max_epochs):
+                # Call method on_epoch_begin for all callbacks
+                self._callback_container.on_epoch_begin(epoch_idx)
+                
+                branch_losses = [] 
+                
+                for i, train_loader in enumerate(train_dataloaders):
+                    branch_loss = self._train_epoch(train_dataloader, i)
+                    # print(f"This is # {i+1} branch loss: ", branch_loss)
+                    branch_losses.append(branch_loss)
+               
+                # Calculate the average loss of branches for the epoch
+                avg_epoch_loss = sum(branch_losses) / len(branch_losses)
+                # print("Sum branch losses: ", sum(branch_losses), "len of branch losses: ", len(branch_losses), "avg epoch loss: ", avg_epoch_loss)
+                epoch_logs = {"loss": avg_epoch_loss}
+                self.history.epoch_metrics.update(epoch_logs)
+                # self.history.epoch_metrics["loss"] = avg_epoch_loss
+                
+                # Apply predict epoch to all eval sets
+                for eval_name, valid_dataloader in zip(eval_names, valid_dataloaders):
+                    self._predict_epoch(eval_name, valid_dataloader)
+                
+                # Call method on_epoch_end for all callbacks
+                self._callback_container.on_epoch_end(
+                    epoch_idx, logs=self.history.epoch_metrics
+                )
+            
+                if self._stop_training:
+                    break
 
-            if self._stop_training:
-                break
 
         # Call method on_train_end for all callbacks
         self._callback_container.on_train_end()
@@ -256,10 +289,8 @@ class TabModel(BaseEstimator):
         for batch_nb, data in enumerate(dataloader):
             data = data.to(self.device).float()
             output, M_loss = self.network(data, active_branch=-1)
-            final_outputs = torch.mean(torch.stack(output), dim=0)[:, 1]
-
-            # final_outputs = torch.reshape(torch.mean(torch.stack(outputs), dim=0),(-1,))
-            predictions = final_outputs.cpu().detach().numpy()
+            
+            predictions = output.cpu().detach().numpy()
             results.append(predictions)
         res = np.vstack(results)
         return self.predict_func(res)
@@ -386,24 +417,47 @@ class TabModel(BaseEstimator):
 
     def _train_epoch(self, train_loader, active_branch):
         self.network.train()
+        total_loss = 0.0
         
         for batch_idx, (X, y) in enumerate(train_loader):
             self._callback_container.on_batch_begin(batch_idx)
-
+            
+            # Perform the training on the batch and get the logs.
             batch_logs = self._train_batch(X, y, active_branch)
-
+    
+            total_loss += batch_logs["loss"] * X.size(0)
+            
             self._callback_container.on_batch_end(batch_idx, batch_logs)
-        # batch_logs['loss'] = batch_logs['loss'] / len(train_loader.dataset)
+        
         epoch_logs = {"lr": self._optimizer.param_groups[-1]["lr"]}
         self.history.epoch_metrics.update(epoch_logs)
 
-        return
+        average_loss = total_loss / len(train_loader.dataset)
+        
+        return average_loss
 
     def _train_batch(self, X, y, active_branch):
+        """
+        Trains one batch of data
+
+        Parameters
+        ----------
+        X : torch.Tensor
+            Train matrix
+        y : torch.Tensor
+            Target matrix
+
+        Returns
+        -------
+        batch_outs : dict
+            Dictionnary with "y": target and "score": prediction scores.
+        batch_logs : dict
+            Dictionnary with "batch_size" and "loss".
+        """
         batch_logs = {"batch_size": X.shape[0]}
 
         X = X.to(self.device).float()
-        y = y.to(self.device).float()
+        y = y.to(self.device).long()
         
         if self.augmentations is not None:
             X, y = self.augmentations(X, y)
@@ -412,23 +466,17 @@ class TabModel(BaseEstimator):
             param.grad = None
             
         output, M_loss = self.network(X, active_branch)
-        final_outputs = torch.mean(torch.stack(output), dim=0)[:, 1]
-        # final_outputs = torch.reshape(torch.mean(torch.stack(output), dim=0),(-1,))
-        # print("output shape: ", len(output), "output0 shape: ", len(output[0]), "output00 shape: ", len(output[0][0]), "output01 shape: ",len(output[0][1]))
-        # print("final_outputs shape: ", final_outputs.shape)
-        # print(output[0][0])
-        # print("-----------------------------"*2)
-        # print(output[0][1])
-        loss = self.compute_loss(final_outputs, y)  # Compute loss for the current batch
+        # Add the overall sparsity loss
+        loss = self.compute_loss(output, y) 
         loss = loss - self.lambda_sparse * M_loss
+
+        # Perform backward pass and optimization
         loss.backward()
         if self.clip_value:
             clip_grad_norm_(self.network.parameters(), self.clip_value)
         self._optimizer.step()
-        # self.train_loss+=loss.item() * X.size(0)
         
         batch_logs["loss"] = loss.cpu().detach().numpy().item()
-    
         return batch_logs
 
 
@@ -438,28 +486,15 @@ class TabModel(BaseEstimator):
 
         list_y_true = []
         list_y_score = []
-        # expected_batch_size = self.batch_size*2
-        # print("Expected batch size: ", expected_batch_size)
+
         # Main loop
         
         for batch_idx, (X, y) in enumerate(loader):
             scores = self._predict_batch(X)
-            # print("score shape before: ", scores.shape)
-            # if scores.shape[0] == expected_batch_size or batch_idx < len(loader) - 1:
-                # print("scores shape after: ", scores.shape)
-                # print("y :", len(y))
-                # y = np.array(y)
-                # print("is y a Numpy array? ", isinstance(y, np.ndarray))
-                # print("is scores a Numpy array? ", isinstance(scores, np.ndarray))
-                # print(type(list_y_true), type(list_y_score))
             list_y_true.append(y)
             list_y_score.append(scores)
-            
-        # print("list_y_true: ", len(list_y_true), len(list_y_true[0]), type(list_y_true[0]))
-        # print("list_y_score: ", len(list_y_score), list_y_score[0].shape, type(list_y_score[0]))
         
         y_true, scores = self.stack_batches(list_y_true, list_y_score)
-        # print("y true: ", len(y_true), "y score: ", len(scores))
         metrics_logs = self._metric_container_dict[name](y_true, scores)
         self.network.train()
         self.history.epoch_metrics.update(metrics_logs)
@@ -468,21 +503,13 @@ class TabModel(BaseEstimator):
     def _predict_batch(self, X):
         X = X.to(self.device).float()
 
-        scores, _ = self.network(X, active_branch=-1)
-        # print("scores before", len(scores), len(scores[0]), len(scores[0][0]), type(scores))
-        scores = torch.mean(torch.stack([torch.tensor(np_array) for np_array in scores]), dim=0)        
-        #scores = torch.mean(torch.stack(scores), dim=0)[:, 1]
-        # print("scores after mean: ", scores.shape, type(scores))
+        scores, _ = self.network(X, active_branch=-1)     
+        
         if isinstance(scores, np.ndarray):
-            # print("The variable is a NumPy array.")
             scores = [x.cpu().detach().numpy() for x in scores]
         else:
-            # print("The variable is not a NumPy array.")
             scores = scores.cpu().detach().numpy()
-            # print("Numpy array now? ", isinstance(scores, np.ndarray))
-        # print("scores after",scores.shape, type(scores))
-
-        # print(type(scores))
+        
         return scores
 
     def _set_network(self):
@@ -580,7 +607,26 @@ class TabModel(BaseEstimator):
             self.network.parameters(), **self.optimizer_params
         )
 
-    def _construct_loaders(self, X_train, y_train, eval_set):   
+    def _construct_loaders(self, X_train, y_train, eval_set):
+        """Generate dataloaders for train and eval set.
+
+        Parameters
+        ----------
+        X_train : np.array
+            Train set.
+        y_train : np.array
+            Train targets.
+        eval_set : list of tuple
+            List of eval tuple set (X, y).
+
+        Returns
+        -------
+        train_dataloader : `torch.utils.data.Dataloader`
+            Training dataloader.
+        valid_dataloaders : list of `torch.utils.data.Dataloader`
+            List of validation dataloaders.
+
+        """
         # all weights are not allowed for this type of model
         y_train_mapped = self.prepare_target(y_train)
         for i, (X, y) in enumerate(eval_set):
@@ -626,26 +672,60 @@ class TabModel(BaseEstimator):
             "users must define prepare_target to use this base class"
         )
 
-    def split_list(self, input_list, n):
-        np.random.shuffle(input_list)
-        return np.array_split(input_list, n)
-
-
-    def create_subsets(self, dataset, label, n_subsets, minority_class):
-    
-        indices_one = [i for i, data in enumerate(dataset) if label[i] == minority_class]
-        indices_zero = [i for i, data in enumerate(dataset) if label[i] != minority_class]
-    
-        sub_index_zero = self.split_list(indices_zero, n_subsets)
+    def split_balanced(self, X, y, n_splits):
+        """
+        Splits X and y into n_splits balanced parts.
         
-        subsets = []
-        for sub_zero in sub_index_zero:
-            sampled_indices_zero = np.random.choice(sub_zero, size=len(indices_one), replace=False)
-            balanced_indices = np.concatenate([indices_one, sampled_indices_zero])
-            s = dataset[balanced_indices]
-            l = label[balanced_indices]
-            
-            subsets.append((s,l))
+        Parameters:
+        - X: Training data
+        - y: Labels
+        - n_splits: Number of balanced splits
         
-        return subsets
+        Returns:
+        - A list of tuples, each containing a split of X and y
+        """
+        skf = StratifiedKFold(n_splits=n_splits)
+        splits = []
+        for train_idx, test_idx in skf.split(X, y):
+            # In this case, we'll use 'test_idx' as the index to create the split,
+            # since we're effectively treating each fold as a separate split.
+            # Note: This reuses test/train terminology from cross-validation context,
+            # but here we're just splitting data into segments.
+            X_split, y_split = X[test_idx], y[test_idx]
+            splits.append((X_split, y_split))
+        return splits
 
+
+    def _construct_loaders_MB(self, X_train, y_train, eval_set, n_splits):
+        """
+        Generate dataloaders for train and eval set.
+        
+        Added 'n_splits' to parameters to specify the number of balanced splits.
+        """
+        y_train_mapped = self.prepare_target(y_train)
+        for i, (X, y) in enumerate(eval_set):
+            y_mapped = self.prepare_target(y)
+            eval_set[i] = (X, y_mapped)
+        
+        # Split the training data into balanced parts
+        balanced_splits = self.split_balanced(X_train, y_train_mapped, n_splits)
+        
+        # Create a dataloader for each split
+        train_dataloaders = []
+        for X_split, y_split in balanced_splits:
+            dataset = TensorDataset(torch.tensor(X_split, dtype=torch.float), torch.tensor(y_split, dtype=torch.long))
+            dataloader = DataLoader(dataset, batch_size=self.batch_size, shuffle=True, num_workers=self.num_workers, pin_memory=self.pin_memory)
+            train_dataloaders.append(dataloader)
+        
+        # Construct validation dataloaders
+        valid_dataloaders = [
+            DataLoader(
+                TensorDataset(torch.tensor(X, dtype=torch.float), torch.tensor(y, dtype=torch.long)),
+                batch_size=self.batch_size,
+                shuffle=False,
+                num_workers=self.num_workers,
+                pin_memory=self.pin_memory,
+            ) for X, y in eval_set
+        ]
+        
+        return train_dataloaders, valid_dataloaders

@@ -91,8 +91,9 @@ class TabNetClassifier(TabModel):
             data = data.to(self.device).float()
             
             output, M_loss = self.network(data, active_branch=-1)
-            final_outputs = torch.reshape(torch.mean(torch.stack(output), dim=0),(-1,))
-            predictions = torch.nn.Softmax(dim=1)(final_outputs).cpu().detach().numpy()
+            # print("predict_proba output: ", type(output), output.shape)
+            # final_outputs = torch.reshape(torch.mean(torch.stack(output), dim=0),(-1,))
+            predictions = torch.nn.Softmax(dim=1)(output).cpu().detach().numpy()
             results.append(predictions)
         res = np.vstack(results)
         return res

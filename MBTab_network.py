@@ -7,25 +7,33 @@ from pytorch_tabnet import sparsemax
 class MultiBranchingLayer(nn.Module):
     def __init__(self, n_inputs, n_outputs, n_branches):
         super(MultiBranchingLayer, self).__init__()
-        self.branches = nn.ModuleList([nn.Linear(n_inputs, n_outputs) for _ in range(n_branches)])
-        self.sigmoid = nn.Sigmoid()
+        self.branches = nn.ModuleList([nn.Linear(n_inputs, n_outputs, bias=False) for _ in range(n_branches)])
+        # self.sigmoid = nn.Sigmoid()
         
     def forward(self, x, active_branch):
+        # print("Input shape to MultiBranchingLayer:", x.shape)
         out = []
         for i, branch in enumerate(self.branches):
             if i == active_branch:
-                out.append(self.sigmoid(branch(x)))
+                # print(f"Output shape from branch {i}:", branch(x).shape)  # Debug print
+                out.append(branch(x))
             else:
                 with torch.no_grad():
-                    out.append(self.sigmoid(branch(x)))
+                    out.append(branch(x))
         return out
-
+        
 def initialize_non_glu(module, input_dim, output_dim):
     gain_value = np.sqrt((input_dim + output_dim) / np.sqrt(4 * input_dim))
-    torch.nn.init.xavier_normal_(module.weight, gain=gain_value)
+    
+    if hasattr(module, 'branches') and isinstance(module.branches, nn.ModuleList):
+        # print('branches??')
+        for branch in module.branches:
+            torch.nn.init.xavier_normal_(branch.weight, gain=gain_value)
+    else:
+        # print('ok???')
+        torch.nn.init.xavier_normal_(module.weight, gain=gain_value)
     # torch.nn.init.zeros_(module.bias)
     return
-
 
 def initialize_glu(module, input_dim, output_dim):
     gain_value = np.sqrt((input_dim + output_dim) / np.sqrt(input_dim))
@@ -365,6 +373,7 @@ class TabNetNoEmbeddings(torch.nn.Module):
         momentum=0.02,
         mask_type="sparsemax",
         group_attention_matrix=None,
+        active_branch=None
     ):
         super(TabNetNoEmbeddings, self).__init__()
         self.input_dim = input_dim
@@ -397,28 +406,40 @@ class TabNetNoEmbeddings(torch.nn.Module):
             mask_type=mask_type,
             group_attention_matrix=group_attention_matrix
         )
-        self.multi_branch_output = MultiBranchingLayer(input_dim, output_dim, n_branches)
-
-        # if self.is_multi_task:
-        #     self.multi_task_mappings = torch.nn.ModuleList()
-        #     for task_dim in output_dim:
-        #         task_mapping = Linear(n_d, task_dim, bias=False)
-        #         initialize_non_glu(task_mapping, n_d, task_dim)
-        #         self.multi_task_mappings.append(task_mapping)
-        # else:
-        #     self.final_mapping = Linear(n_d, output_dim, bias=False)
-        #     initialize_non_glu(self.final_mapping, n_d, output_dim)
+        
+        # self.multi_branch_output = MultiBranchingLayer(n_d, output_dim, n_branches)
+        # initialize_non_glu(self.multi_branch_output, n_d, output_dim)
+        
+        if self.is_multi_task:
+            self.multi_task_mappings = torch.nn.ModuleList()
+            for task_dim in output_dim:
+                task_mapping = Linear(n_d, task_dim, bias=False)
+                initialize_non_glu(task_mapping, n_d, task_dim)
+                self.multi_task_mappings.append(task_mapping)
+        else:
+            self.multi_branch_output = MultiBranchingLayer(n_d, output_dim, n_branches)
+            initialize_non_glu(self.multi_branch_output, n_d, output_dim)
+            # initialize_non_glu(self.multi_branch_output, n_d, output_dim)
+            # self.final_mapping = Linear(n_d, output_dim, bias=False)
+            # initialize_non_glu(self.final_mapping, n_d, output_dim)
 
     def forward(self, x, active_branch):
-        
         res = 0
         steps_output, M_loss = self.encoder(x)
-        # print("steps_output: ",len(steps_output), "steps_output[0]: ",len(steps_output[0]), "steps_output[0][0]: ",len(steps_output[0][0]))
+        
         res = torch.sum(torch.stack(steps_output, dim=0), dim=0)
-        # print("res shape: ",res.shape)
-        branch_output = self.multi_branch_output(res, active_branch)
-        # print("branch_output shape: ", len(branch_output), len(branch_output[0]), len(branch_output[0][1]))
-        return branch_output, M_loss
+      
+        if self.is_multi_task:
+            # Result will be in list format
+            out = []
+            for task_mapping in self.multi_task_mappings:
+                out.append(task_mapping(res))
+            return out, M_loss
+        else:
+            branch_output = self.multi_branch_output(res, active_branch)
+            # print('Active branch: ', active_branch)
+            # print(type(branch_output[active_branch]), "branch_output shape: ", branch_output[active_branch].shape)
+            return branch_output[active_branch], M_loss
 
     def forward_masks(self, x):
         return self.encoder.forward_masks(x)
@@ -452,7 +473,7 @@ class TabNet(torch.nn.Module):
 
         self.input_dim = input_dim
         self.output_dim = output_dim
-        self.n_branches=n_branches
+        self.n_branches = n_branches
         self.n_d = n_d
         self.n_a = n_a
         self.n_steps = n_steps
@@ -467,6 +488,8 @@ class TabNet(torch.nn.Module):
             raise ValueError("n_steps should be a positive integer.")
         if self.n_independent == 0 and self.n_shared == 0:
             raise ValueError("n_shared and n_independent can't be both zero.")
+        if self.n_branches <=0:
+            raise ValueError("n_branches should be a positive integer.")
 
         self.virtual_batch_size = virtual_batch_size
         self.embedder = EmbeddingGenerator(input_dim,
