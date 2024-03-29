@@ -504,7 +504,6 @@ class TabModel(BaseEstimator):
         X = X.to(self.device).float()
 
         scores, _ = self.network(X, active_branch=-1)     
-        
         if isinstance(scores, np.ndarray):
             scores = [x.cpu().detach().numpy() for x in scores]
         else:

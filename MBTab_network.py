@@ -438,7 +438,13 @@ class TabNetNoEmbeddings(torch.nn.Module):
         else:
             branch_output = self.multi_branch_output(res, active_branch)
             # print('Active branch: ', active_branch)
-            # print(type(branch_output[active_branch]), "branch_output shape: ", branch_output[active_branch].shape)
+            # print(type(branch_output[active_branch]), "branch_output[] shape: ", branch_output[active_branch].shape)
+
+            # For validation, all the results of branches are averaged
+            if active_branch == -1:
+                # print('avg branches returned')
+                return torch.mean(torch.stack(branch_output, dim=0), dim=0), M_loss
+                
             return branch_output[active_branch], M_loss
 
     def forward_masks(self, x):
