@@ -238,15 +238,12 @@ class TabModel(BaseEstimator):
                 
                 for i, train_loader in enumerate(train_dataloaders):
                     branch_loss = self._train_epoch(train_dataloader, i)
-                    # print(f"This is # {i+1} branch loss: ", branch_loss)
                     branch_losses.append(branch_loss)
                
                 # Calculate the average loss of branches for the epoch
                 avg_epoch_loss = sum(branch_losses) / len(branch_losses)
-                # print("Sum branch losses: ", sum(branch_losses), "len of branch losses: ", len(branch_losses), "avg epoch loss: ", avg_epoch_loss)
                 epoch_logs = {"loss": avg_epoch_loss}
                 self.history.epoch_metrics.update(epoch_logs)
-                # self.history.epoch_metrics["loss"] = avg_epoch_loss
                 
                 # Apply predict epoch to all eval sets
                 for eval_name, valid_dataloader in zip(eval_names, valid_dataloaders):
@@ -259,7 +256,6 @@ class TabModel(BaseEstimator):
             
                 if self._stop_training:
                     break
-
 
         # Call method on_train_end for all callbacks
         self._callback_container.on_train_end()
@@ -289,8 +285,12 @@ class TabModel(BaseEstimator):
         for batch_nb, data in enumerate(dataloader):
             data = data.to(self.device).float()
             output, M_loss = self.network(data, active_branch=-1)
-            
-            predictions = output.cpu().detach().numpy()
+
+            if self.n_branches > 1:
+                detach_predictions = [out.cpu().detach().numpy() for out in output]
+                predictions = np.mean(detach_predictions, axis=0)
+            else:
+                predictions = output.cpu().detach().numpy()
             results.append(predictions)
         res = np.vstack(results)
         return self.predict_func(res)
@@ -493,7 +493,7 @@ class TabModel(BaseEstimator):
             scores = self._predict_batch(X)
             list_y_true.append(y)
             list_y_score.append(scores)
-        
+
         y_true, scores = self.stack_batches(list_y_true, list_y_score)
         metrics_logs = self._metric_container_dict[name](y_true, scores)
         self.network.train()
@@ -503,8 +503,9 @@ class TabModel(BaseEstimator):
     def _predict_batch(self, X):
         X = X.to(self.device).float()
 
-        scores, _ = self.network(X, active_branch=-1)     
-        if isinstance(scores, np.ndarray):
+        scores, _ = self.network(X, active_branch=-1)
+        
+        if isinstance(scores, np.ndarray) or isinstance(scores, list):
             scores = [x.cpu().detach().numpy() for x in scores]
         else:
             scores = scores.cpu().detach().numpy()

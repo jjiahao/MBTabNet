@@ -11,11 +11,9 @@ class MultiBranchingLayer(nn.Module):
         # self.sigmoid = nn.Sigmoid()
         
     def forward(self, x, active_branch):
-        # print("Input shape to MultiBranchingLayer:", x.shape)
         out = []
         for i, branch in enumerate(self.branches):
             if i == active_branch:
-                # print(f"Output shape from branch {i}:", branch(x).shape)  # Debug print
                 out.append(branch(x))
             else:
                 with torch.no_grad():
@@ -26,11 +24,9 @@ def initialize_non_glu(module, input_dim, output_dim):
     gain_value = np.sqrt((input_dim + output_dim) / np.sqrt(4 * input_dim))
     
     if hasattr(module, 'branches') and isinstance(module.branches, nn.ModuleList):
-        # print('branches??')
         for branch in module.branches:
             torch.nn.init.xavier_normal_(branch.weight, gain=gain_value)
     else:
-        # print('ok???')
         torch.nn.init.xavier_normal_(module.weight, gain=gain_value)
     # torch.nn.init.zeros_(module.bias)
     return
@@ -437,13 +433,11 @@ class TabNetNoEmbeddings(torch.nn.Module):
             return out, M_loss
         else:
             branch_output = self.multi_branch_output(res, active_branch)
-            # print('Active branch: ', active_branch)
-            # print(type(branch_output[active_branch]), "branch_output[] shape: ", branch_output[active_branch].shape)
 
-            # For validation, all the results of branches are averaged
-            if active_branch == -1:
-                # print('avg branches returned')
-                return torch.mean(torch.stack(branch_output, dim=0), dim=0), M_loss
+            # For validation, all the results of branches are returned
+            if active_branch == -1 and self.n_branches != 1:
+
+                return branch_output, M_loss
                 
             return branch_output[active_branch], M_loss
 

@@ -52,20 +52,32 @@ class TabNetClassifier(TabModel):
         }
         self.updated_weights = self.weight_updater(weights)
 
+    # def stack_batches(self, list_y_true, list_y_score):
+    #     y_true = np.hstack(list_y_true)
+    #     y_score = np.vstack(list_y_score)
+    #     y_score = softmax(y_score, axis=1)
+    #     return y_true, y_score
+
+
     def stack_batches(self, list_y_true, list_y_score):
-        
         y_true = np.hstack(list_y_true)
-        # print("y_score before: ", len(list_y_score), len(list_y_score[0]))
-
-        y_score = np.vstack(list_y_score)
-        # print("y_score after vstack: ", y_score.shape)
-        # y_score = np.squeeze(y_score)
-        # print("y_score after squeeze: ", y_score.shape)
-        y_score = softmax(y_score, axis=1)
-        # print("y_score after softmax: ", y_score.shape)
-        return y_true, y_score
-
         
+        if self.n_branches > 1:
+            averaged_softmax_scores = []
+            for element in list_y_score:
+                softmaxed_arrays = [softmax(arr, axis=1) for arr in element]
+                # Calculate the average of these Nb softmaxed arrays
+                averaged_softmax = np.mean(softmaxed_arrays, axis=0)
+                # Append the averaged softmax array to our list
+                averaged_softmax_scores.append(averaged_softmax)
+            # Stack all the averaged softmax scores to form the final y_score array
+            y_score = np.vstack(averaged_softmax_scores)
+        else:
+            y_score = np.vstack(list_y_score)
+            y_score = softmax(y_score, axis=1)
+            
+        return y_true, y_score
+    
     def predict_func(self, outputs):
         outputs = np.argmax(outputs, axis=1)
         return np.vectorize(self.preds_mapper.get)(outputs.astype(str))
@@ -91,9 +103,13 @@ class TabNetClassifier(TabModel):
             data = data.to(self.device).float()
             
             output, M_loss = self.network(data, active_branch=-1)
-            # print("predict_proba output: ", type(output), output.shape)
-            # final_outputs = torch.reshape(torch.mean(torch.stack(output), dim=0),(-1,))
-            predictions = torch.nn.Softmax(dim=1)(output).cpu().detach().numpy()
+            
+            if self.n_branches > 1:
+                softmax_predictions = [torch.nn.Softmax(dim=1)(out).cpu().detach().numpy() for out in output]
+                predictions = np.mean(softmax_predictions, axis=0)
+            else: 
+                predictions = torch.nn.Softmax(dim=1)(output).cpu().detach().numpy()
+
             results.append(predictions)
         res = np.vstack(results)
         return res
