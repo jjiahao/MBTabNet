@@ -413,20 +413,17 @@ class TabNetNoEmbeddings(torch.nn.Module):
                 initialize_non_glu(task_mapping, n_d, task_dim)
                 self.multi_task_mappings.append(task_mapping)
         else:
-            self.multi_branch_output = MultiBranchingLayer(n_d, output_dim, n_branches)
-            initialize_non_glu(self.multi_branch_output, n_d, output_dim)
-            # initialize_non_glu(self.multi_branch_output, n_d, output_dim)
-            # self.final_mapping = Linear(n_d, output_dim, bias=False)
-            # initialize_non_glu(self.final_mapping, n_d, output_dim)
+            # print('n_d: ', n_d, 'output_dim: ', output_dim)
+            self.multi_branch_output = MultiBranchingLayer(n_d * self.n_steps, output_dim, n_branches)
+            initialize_non_glu(self.multi_branch_output, n_d * self.n_steps, output_dim)
 
     def forward(self, x, active_branch):
         res = 0
         steps_output, M_loss = self.encoder(x)
-        # print('steps output: ', type(steps_output), len(steps_output), 'steps_output[0]: ', type(steps_output[0]), steps_output[0].shape)
-        res = torch.cat(steps_output, dim=0)
-        
-        # res = torch.sum(torch.stack(steps_output, dim=0), dim=0)
-        # print('res output: ', type(res), res.shape)
+
+        res = torch.cat(steps_output, dim=1)
+        # print('res shape: ', res.shape)
+        # torch.Size([1024, 48])
         if self.is_multi_task:
             # Result will be in list format
             out = []
