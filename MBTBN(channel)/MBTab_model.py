@@ -62,27 +62,23 @@ class TabNetClassifier(TabModel):
     def stack_batches(self, list_y_true, list_y_score):
         y_true = np.hstack(list_y_true)
         
-        if self.n_branches > 1:
-            averaged_softmax_scores = []
-            for element in list_y_score:
-                # print('element: ', type(element), len(element), len(element[0]))
-                # for arr in element:
-                #     print('arr: ', type(arr), len(arr), arr[0].shape)
-                softmaxed_arrays = [softmax(ar, axis=1) for arr in element for ar in arr]
+        averaged_softmax_scores = []
+        for element in list_y_score:
+            # print('element: ', type(element), len(element), len(element[0]))
+            # for arr in element:
+            #     print('arr: ', type(arr), len(arr), arr[0].shape)
+            softmaxed_arrays = [softmax(arr, axis=1) for arr in element]
 
-                # softmaxed_arrays = [softmax(arr, axis=1) for arr in element]
-                # Calculate the average of these Nb softmaxed arrays
-                averaged_softmax = np.mean(softmaxed_arrays, axis=0)
-                # Append the averaged softmax array to our list
-                averaged_softmax_scores.append(averaged_softmax)
+            # softmaxed_arrays = [softmax(arr, axis=1) for arr in element]
+            # Calculate the average of these Nb softmaxed arrays
+            averaged_softmax = np.mean(softmaxed_arrays, axis=0)
+            # Append the averaged softmax array to our list
+            averaged_softmax_scores.append(averaged_softmax)
  
                 
-            # Stack all the averaged softmax scores to form the final y_score array
-            y_score = np.vstack(averaged_softmax_scores)
-        else:
-            y_score = np.vstack(list_y_score)
-            y_score = softmax(y_score, axis=1)
-            
+        # Stack all the averaged softmax scores to form the final y_score array
+        y_score = np.vstack(averaged_softmax_scores)
+
         return y_true, y_score
     
     def predict_func(self, outputs):

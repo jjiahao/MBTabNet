@@ -227,7 +227,7 @@ class TabModel(BaseEstimator):
                     break
         else:
             train_dataloaders, valid_dataloaders = self._construct_loaders_MB(
-                X_train, y_train, eval_set, n_splits=self.n_branches
+                X_train, y_train, eval_set, n_splits=self.n_branches, majority_class=1
             )
             # Training loop over epochs
             for epoch_idx in range(self.max_epochs):
@@ -466,15 +466,21 @@ class TabModel(BaseEstimator):
             param.grad = None
             
         outputs, M_loss = self.network(X, active_branch)
+        #print('outputs shape: ', len(outputs), outputs[0].shape)
+        # outputs: 3x1024x2
+        
         losses=[]
         for output in outputs:
             loss = self.compute_loss(output, y)
             loss = loss - self.lambda_sparse * M_loss
             losses.append(loss)
+        
         # Add the overall sparsity loss
         # loss = self.compute_loss(outputs, y) 
         # loss = loss - self.lambda_sparse * M_loss
+        
         loss = torch.mean(torch.stack(losses, dim=0), dim=0)
+        
         # Perform backward pass and optimization
         loss.backward()
         if self.clip_value:
@@ -501,9 +507,9 @@ class TabModel(BaseEstimator):
             # for score in scores:
             #     list_y_score.append(score)
         # print('list y true: ', type(list_y_true[0]), len(list_y_true), len(list_y_true[0]), list_y_true[0].shape)
-        # print('list_y_score: ', type(list_y_score[0]), len(list_y_score), len(list_y_score[0]), len(list_y_score[0][0]))
+        # print('list_y_score: ', type(list_y_score[0]), len(list_y_score), len(list_y_score[0]), list_y_score[0][0].shape)
         # list y true: 188 x 1024
-        # list y score: 188 x 3 x 2 x 1024x2
+        # list y score: 188 x 3 x 1024x2
         y_true, scores = self.stack_batches(list_y_true, list_y_score)
         metrics_logs = self._metric_container_dict[name](y_true, scores)
         self.network.train()
@@ -514,10 +520,11 @@ class TabModel(BaseEstimator):
         X = X.to(self.device).float()
 
         scores, _ = self.network(X, active_branch=-1)
-        # scores: 3 x 2 x [1024x2]
-        # print('scores len: ', len(scores), len(scores[0]), scores[0][0].shape)
+        # scores: 3 x [1024x2]
+        # print('scores len: ', len(scores), len(scores[0]), scores[0].shape)
         if isinstance(scores, np.ndarray) or isinstance(scores, list):
-            scores = [[x.cpu().detach().numpy() for x in score_group] for score_group in scores]
+            scores = [x.cpu().detach().numpy() for x in scores]
+            # scores = [[x.cpu().detach().numpy() for x in score_group] for score_group in scores]
             # print('score: ', type(score), len(score))
             # print('score[0]: ', type(score[0]), score[0].shape)
             # scores = [x.cpu().detach().numpy() for x in scores]
@@ -686,35 +693,49 @@ class TabModel(BaseEstimator):
             "users must define prepare_target to use this base class"
         )
 
-    def split_balanced(self, X, y, n_splits):
+    def split_balanced(self, X, y, n_splits, majority_class):
         """
-        Splits X and y into n_splits balanced parts.
+        Splits X and y into n_splits balanced parts, addressing class imbalance.
         
         Parameters:
         - X: Training data
         - y: Labels
         - n_splits: Number of balanced splits
+        - majority_class: The label of the majority class
         
         Returns:
         - A list of tuples, each containing a split of X and y
         """
-        skf = StratifiedKFold(n_splits=n_splits)
+        # Indices of majority and minority classes
+        majority_indices = np.where(y == majority_class)[0]
+        minority_indices = np.where(y != majority_class)[0]
+
+        # Shuffle majority indices and split
+        np.random.shuffle(majority_indices)
+        majority_splits = np.array_split(majority_indices, n_splits)
+
         splits = []
-        for train_idx, test_idx in skf.split(X, y):
-            # In this case, we'll use 'test_idx' as the index to create the split,
-            # since we're effectively treating each fold as a separate split.
-            # Note: This reuses test/train terminology from cross-validation context,
-            # but here we're just splitting data into segments.
-            X_split, y_split = X[test_idx], y[test_idx]
+        for majority_split in majority_splits:
+            # Combine current majority split with all minority indices
+            indices = np.concatenate((majority_split, minority_indices))
+            
+            # Extract the corresponding samples and labels
+            X_split, y_split = X[indices], y[indices]
             splits.append((X_split, y_split))
+        
         return splits
 
 
-    def _construct_loaders_MB(self, X_train, y_train, eval_set, n_splits):
+    def _construct_loaders_MB(self, X_train, y_train, eval_set, n_splits, majority_class):
         """
-        Generate dataloaders for train and eval set.
+        Generate dataloaders for train and eval set, addressing class imbalance.
         
-        Added 'n_splits' to parameters to specify the number of balanced splits.
+        Parameters:
+        - X_train: Training data
+        - y_train: Training labels
+        - eval_set: Evaluation dataset (list of tuples)
+        - n_splits: Number of balanced splits for training data
+        - majority_class: The label of the majority class
         """
         y_train_mapped = self.prepare_target(y_train)
         for i, (X, y) in enumerate(eval_set):
@@ -722,11 +743,13 @@ class TabModel(BaseEstimator):
             eval_set[i] = (X, y_mapped)
         
         # Split the training data into balanced parts
-        balanced_splits = self.split_balanced(X_train, y_train_mapped, n_splits)
+        balanced_splits = self.split_balanced(X_train, y_train_mapped, n_splits, majority_class)
         
         # Create a dataloader for each split
         train_dataloaders = []
         for X_split, y_split in balanced_splits:
+            # print('X_split: ', X_split.shape, 'y_split: ', y_split.shape)
+            # X_split:  (186882, 30) y_split:  (186882,) when Nb=2
             dataset = TensorDataset(torch.tensor(X_split, dtype=torch.float), torch.tensor(y_split, dtype=torch.long))
             dataloader = DataLoader(dataset, batch_size=self.batch_size, shuffle=True, num_workers=self.num_workers, pin_memory=self.pin_memory)
             train_dataloaders.append(dataloader)

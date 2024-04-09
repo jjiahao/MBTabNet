@@ -10,15 +10,29 @@ class MultiBranchingLayer(nn.Module):
         self.branches = nn.ModuleList([nn.Linear(n_inputs, n_outputs, bias=False) for _ in range(n_branches)])
         # self.sigmoid = nn.Sigmoid()
         
-    def forward(self, x, active_branch):
+    def forward(self, xs, active_branch):
+        # xs is a list of tensors
+        # use for validation
         out = []
-        for i, branch in enumerate(self.branches):
-            if i == active_branch:
-                out.append(branch(x))
-            else:
-                with torch.no_grad():
+        # use for train
+        out2 = []
+        
+        for x in xs:
+            for i, branch in enumerate(self.branches):
+                # x shape: 1024x16
+                if i == active_branch:
                     out.append(branch(x))
-        return out
+                    out2.append(branch(x))
+                else:
+                    with torch.no_grad():
+                        out.append(branch(x))
+                        
+        if active_branch >= 0:
+            # print('branch outputs: ', len(out2), out2[0].shape)
+            return out2
+        else:
+            # print('val output: ', len(out), out[0].shape)
+            return out
         
 def initialize_non_glu(module, input_dim, output_dim):
     gain_value = np.sqrt((input_dim + output_dim) / np.sqrt(4 * input_dim))
@@ -422,7 +436,7 @@ class TabNetNoEmbeddings(torch.nn.Module):
     def forward(self, x, active_branch):
         res = 0
         steps_output, M_loss = self.encoder(x)
-
+        
         res = torch.stack(steps_output, dim=0)
         # print('res shape: ', type(res), res.shape)
         # res: 3x1024x16
@@ -435,22 +449,21 @@ class TabNetNoEmbeddings(torch.nn.Module):
                 out.append(task_mapping(res))
             return out, M_loss
         else:
-            branch_outputs=[]
-            # branch_output = self.multi_branch_output(res, active_branch)
-
-            # For validation, all the results of branches are returned
-            if active_branch == -1 and self.n_branches != 1:
-                for r in res:
-                    branch_outputs.append(self.multi_branch_output(r, active_branch))
-                # print('branch output n2: ', len(branch_outputs), len(branch_outputs[0]), branch_outputs[0][0].shape)
-                # 3x2x 1024x2
-                return branch_outputs, M_loss
-            else:
-                for r in res:
-                    branch_outputs.append(self.multi_branch_output(r, active_branch)[active_branch])
-                # 3x 1024x2
-                # print('branch output n1: ', len(branch_outputs), branch_outputs[0].shape)
+            branch_outputs = self.multi_branch_output(res, active_branch)
             return branch_outputs, M_loss
+            
+            # # For validation, all the results of branches are returned
+            # if active_branch == -1 and self.n_branches != 1:
+            #     branch_outputs = self.multi_branch_output(res, active_branch)
+            #     # print('branch output n2: ', len(branch_outputs), len(branch_outputs[0]), branch_outputs[0][0].shape)
+            #     # 12x1024x2
+            #     return branch_outputs, M_loss
+            # else:
+            #     branch_outputs = self.multi_branch_output(res, active_branch)
+            #     # 3x1024x2
+            #     # print('branch output n1: ', 'len branch outputs', len(branch_outputs), 'len branch_outputs[0]', len(branch_outputs[0]), \
+            #     #      'branch output[0][0]:', branch_outputs[0][0].shape)
+            # return branch_outputs, M_loss
 
     def forward_masks(self, x):
         return self.encoder.forward_masks(x)
