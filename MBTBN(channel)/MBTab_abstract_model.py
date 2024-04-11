@@ -227,7 +227,7 @@ class TabModel(BaseEstimator):
                     break
         else:
             train_dataloaders, valid_dataloaders = self._construct_loaders_MB(
-                X_train, y_train, eval_set, n_splits=self.n_branches, majority_class=1
+                X_train, y_train, eval_set, n_splits=self.n_branches, majority_class=0
             )
             # Training loop over epochs
             for epoch_idx in range(self.max_epochs):
@@ -713,9 +713,10 @@ class TabModel(BaseEstimator):
         # Shuffle majority indices and split
         np.random.shuffle(majority_indices)
         majority_splits = np.array_split(majority_indices, n_splits)
-
+        # print('minor: ', minority_indices.shape)
         splits = []
         for majority_split in majority_splits:
+            # print('major split: ', majority_split.shape)
             # Combine current majority split with all minority indices
             indices = np.concatenate((majority_split, minority_indices))
             
@@ -749,7 +750,7 @@ class TabModel(BaseEstimator):
         train_dataloaders = []
         for X_split, y_split in balanced_splits:
             # print('X_split: ', X_split.shape, 'y_split: ', y_split.shape)
-            # X_split:  (186882, 30) y_split:  (186882,) when Nb=2
+            # X_split:  (1...., 30) y_split:  (1...,) when Nb=2
             dataset = TensorDataset(torch.tensor(X_split, dtype=torch.float), torch.tensor(y_split, dtype=torch.long))
             dataloader = DataLoader(dataset, batch_size=self.batch_size, shuffle=True, num_workers=self.num_workers, pin_memory=self.pin_memory)
             train_dataloaders.append(dataloader)
