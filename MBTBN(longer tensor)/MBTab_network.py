@@ -435,9 +435,9 @@ class TabNetNoEmbeddings(torch.nn.Module):
 
             # For validation, all the results of branches are returned
             if active_branch == -1 and self.n_branches != 1:
-
                 return branch_output, M_loss
                 
+            # print('branch output: ', type(branch_output), len(branch_output), 'active branch', active_branch, branch_output[active_branch].shape)    
             return branch_output[active_branch], M_loss
 
     def forward_masks(self, x):

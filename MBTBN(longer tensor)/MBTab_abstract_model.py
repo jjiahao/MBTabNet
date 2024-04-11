@@ -227,7 +227,7 @@ class TabModel(BaseEstimator):
                     break
         else:
             train_dataloaders, valid_dataloaders = self._construct_loaders_MB(
-                X_train, y_train, eval_set, n_splits=self.n_branches, majority_class=1
+                X_train, y_train, eval_set, n_splits=self.n_branches, majority_class=0
             )
             # Training loop over epochs
             for epoch_idx in range(self.max_epochs):
