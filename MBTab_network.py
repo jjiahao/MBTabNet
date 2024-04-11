@@ -413,6 +413,7 @@ class TabNetNoEmbeddings(torch.nn.Module):
                 initialize_non_glu(task_mapping, n_d, task_dim)
                 self.multi_task_mappings.append(task_mapping)
         else:
+            # print('n_d: ', n_d, 'output_dim: ', output_dim)
             self.multi_branch_output = MultiBranchingLayer(n_d, output_dim, n_branches)
             initialize_non_glu(self.multi_branch_output, n_d, output_dim)
             # initialize_non_glu(self.multi_branch_output, n_d, output_dim)

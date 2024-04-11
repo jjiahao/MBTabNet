@@ -65,6 +65,9 @@ class TabNetClassifier(TabModel):
         if self.n_branches > 1:
             averaged_softmax_scores = []
             for element in list_y_score:
+                # print('element: ', type(element), len(element), len(element[0]))
+                # for arr in element:
+                #     print('arr: ', type(arr), arr.shape)
                 softmaxed_arrays = [softmax(arr, axis=1) for arr in element]
                 # Calculate the average of these Nb softmaxed arrays
                 averaged_softmax = np.mean(softmaxed_arrays, axis=0)
