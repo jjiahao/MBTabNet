@@ -736,7 +736,8 @@ class TabModel(BaseEstimator):
         train_dataloaders = []
         for X_split, y_split in balanced_splits:
             # print('X_split: ', X_split.shape, 'y_split: ', y_split.shape)
-            # X_split:  (186882, 30) y_split:  (186882,) when Nb=2
+            # print('check', np.sum(y_split) / y_split.shape[0] )
+            # X_split:  (, 30) y_split:  (,) when Nb=2
             dataset = TensorDataset(torch.tensor(X_split, dtype=torch.float), torch.tensor(y_split, dtype=torch.long))
             dataloader = DataLoader(dataset, batch_size=self.batch_size, shuffle=True, num_workers=self.num_workers, pin_memory=self.pin_memory)
             train_dataloaders.append(dataloader)
@@ -751,5 +752,4 @@ class TabModel(BaseEstimator):
                 pin_memory=self.pin_memory,
             ) for X, y in eval_set
         ]
-        
         return train_dataloaders, valid_dataloaders
