@@ -273,12 +273,17 @@ class TabModel(BaseEstimator):
             # compute feature importance once the best model is defined
             self.feature_importances_ = self._compute_feature_importances(X_train_imputed)
 
-    def predict(self, X):
+    def predict(self, X, mask):
         self.network.eval()
 
         if scipy.sparse.issparse(X):
             dataloader = DataLoader(
                 SparsePredictDataset(X),
+                batch_size=self.batch_size,
+                shuffle=False,
+            )
+            mask_dataloader = DataLoader(
+                SparsePredictDataset(mask),
                 batch_size=self.batch_size,
                 shuffle=False,
             )
@@ -288,11 +293,17 @@ class TabModel(BaseEstimator):
                 batch_size=self.batch_size,
                 shuffle=False,
             )
+            mask_dataloader = DataLoader(
+                PredictDataset(mask),
+                batch_size=self.batch_size,
+                shuffle=False,
+            )
 
         results = []
-        for batch_nb, data in enumerate(dataloader):
+        for batch_nb, (data, mask) in enumerate(zip(dataloader, mask_dataloader)):
             data = data.to(self.device).float()
-            output, M_loss = self.network(data, active_branch=-1)
+            mask = mask.to(self.device).float()
+            output, M_loss = self.network(data, mask, active_branch=-1)
 
             if self.n_branches > 1:
                 detach_predictions = [out.cpu().detach().numpy() for out in output]

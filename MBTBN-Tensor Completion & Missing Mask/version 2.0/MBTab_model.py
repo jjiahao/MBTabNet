@@ -86,7 +86,7 @@ class TabNetClassifier(TabModel):
         outputs = np.argmax(outputs, axis=1)
         return np.vectorize(self.preds_mapper.get)(outputs.astype(str))
 
-    def predict_proba(self, X):
+    def predict_proba(self, X, mask):
         self.network.eval()
 
         if scipy.sparse.issparse(X):
@@ -95,18 +95,28 @@ class TabNetClassifier(TabModel):
                 batch_size=self.batch_size,
                 shuffle=False,
             )
+            mask_dataloader = DataLoader(
+                SparsePredictDataset(mask),
+                batch_size=self.batch_size,
+                shuffle=False,
+            )            
         else:
             dataloader = DataLoader(
                 PredictDataset(X),
                 batch_size=self.batch_size,
                 shuffle=False,
             )
+            mask_dataloader = DataLoader(
+                PredictDataset(mask),
+                batch_size=self.batch_size,
+                shuffle=False,
+            )
 
         results = []
-        for batch_nb, data in enumerate(dataloader):
+        for batch_nb, (data, mask) in enumerate(zip(dataloader, mask_dataloader)):
             data = data.to(self.device).float()
-            
-            output, M_loss = self.network(data, active_branch=-1)
+            mask = mask.to(self.device).float()
+            output, M_loss = self.network(data, mask, active_branch=-1)
             
             if self.n_branches > 1:
                 softmax_predictions = [torch.nn.Softmax(dim=1)(out).cpu().detach().numpy() for out in output]
